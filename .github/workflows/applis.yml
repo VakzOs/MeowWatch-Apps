@@ -174,11 +174,12 @@ jobs:
         env:
           IPHONEOS_DEPLOYMENT_TARGET: "16.4"
         run: |
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-          cargo build --release --lib --target aarch64-apple-ios
-          cargo build --release --lib --target aarch64-apple-ios-sim
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          for c in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do cargo build --release --lib --target $c; done
           t=../tv/modules/mpv-player/ios/torrent; mkdir -p $t/ios $t/sim
-          cp target/aarch64-apple-ios/release/libmw_torrent.a $t/ios/; cp target/aarch64-apple-ios-sim/release/libmw_torrent.a $t/sim/
+          cp target/aarch64-apple-ios/release/libmw_torrent.a $t/ios/
+          # Simulateur : arm64 et x86_64 (Xcode construit les deux pour « generic/platform=iOS Simulator »).
+          lipo -create target/aarch64-apple-ios-sim/release/libmw_torrent.a target/x86_64-apple-ios/release/libmw_torrent.a -output $t/sim/libmw_torrent.a
       - run: npm ci
       - run: npx expo prebuild --platform ios --clean > /dev/null
       - name: IPA sans signature
