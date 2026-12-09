@@ -136,12 +136,6 @@ jobs:
       run:
         working-directory: tv
     env:
-      USE_CCACHE: "1"
-      CCACHE_SLOPPINESS: clang_index_store,file_stat_matches,include_file_ctime,include_file_mtime,ivfsoverlay,pch_defines,modules,system_headers,time_macros
-      CCACHE_FILECLONE: "true"
-      CCACHE_DEPEND: "true"
-      CCACHE_INODECACHE: "true"
-      CCACHE_MAXSIZE: 2G
       EXPO_TV: ${{ matrix.tv }}
       MW_IPHONE: ${{ matrix.tv == '0' && '1' || '' }}
       # Construction d'essai : le lecteur s'ouvre sans compte et lit ce MKV de test (plusieurs pistes audio et sous-titres).
@@ -157,24 +151,22 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tv/package-lock.json
-      # ccache : les fichiers C/C++/Obj-C de React Native déjà compilés ne le sont plus (le gros du temps).
-      - run: brew install ccache
+      # Cache de compilation d'Xcode 26 (Swift et Obj-C/C++ ; ccache ne voit pas le Swift des modules Expo) et CocoaPods.
       - uses: actions/cache@v4
         with:
           path: |
-            ~/Library/Caches/ccache
+            tv/ios/build/CompilationCache.noindex
             ~/Library/Caches/CocoaPods
           key: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-${{ hashFiles('tv/package-lock.json') }}-${{ github.run_id }}
           restore-keys: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-
       - run: npm ci
-      # Seule la ligne [Ccache] de pod install est gardée : elle dit si ccache est branché.
-      - run: npx expo prebuild --platform ios --clean | grep -i ccache || true
+      - run: npx expo prebuild --platform ios --clean > /dev/null
       - name: IPA sans signature
         if: needs.version.outputs.essai != 'true'
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk ${{ matrix.sdk }} -destination generic/platform=${{ matrix.dest }} \
-            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
+            -derivedDataPath build COMPILATION_CACHE_ENABLE_CACHING=YES DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
           mkdir Payload && cp -R build/Build/Products/Release-${{ matrix.sdk }}/MeowWatch.app Payload/
           zip -qry ../Meow-Watch-${{ matrix.name }}.ipa Payload
       - uses: actions/upload-artifact@v4
@@ -187,7 +179,7 @@ jobs:
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk ${{ matrix.sim }} -destination "generic/platform=${{ matrix.dest }} Simulator" \
-            -derivedDataPath build ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
+            -derivedDataPath build COMPILATION_CACHE_ENABLE_CACHING=YES ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
           cd .. && mkdir -p captures
           if [ "${{ matrix.tv }}" = "1" ]; then pat='tvOS'; name='4K'; else pat='iOS'; name='^iPhone [0-9]+ Pro$'; fi
           dev=$(xcrun simctl list devices available -j | jq -r --arg p "$pat" --arg n "$name" '[.devices | to_entries[] | select(.key | test($p)) | .value[] | select(.name | test($n))][-1].udid')
@@ -201,9 +193,9 @@ jobs:
           for t in 15 30; do sleep 13; shot "lecture-${t}s"; done
           key 36; shot commandes
           xcrun simctl spawn "$dev" log show --last 3m --predicate 'process == "MeowWatch"' --style compact | grep -iE "error|exception" | tail -n 20 || true
-      - name: Statistiques ccache
+      - name: Taille du cache de compilation
         if: always()
-        run: ccache -s -v; grep -c ccache-clang ios/Pods/Pods.xcodeproj/project.pbxproj || true
+        run: du -sh ios/build/CompilationCache.noindex || true
       - uses: actions/upload-artifact@v4
         if: always() && needs.version.outputs.essai == 'true'
         with:
@@ -223,12 +215,6 @@ jobs:
       run:
         working-directory: tv
     env:
-      USE_CCACHE: "1"
-      CCACHE_SLOPPINESS: clang_index_store,file_stat_matches,include_file_ctime,include_file_mtime,ivfsoverlay,pch_defines,modules,system_headers,time_macros
-      CCACHE_FILECLONE: "true"
-      CCACHE_DEPEND: "true"
-      CCACHE_INODECACHE: "true"
-      CCACHE_MAXSIZE: 2G
       EXPO_TV: "1"
       MW_MPV: "1"
       EXPO_PUBLIC_ESSAI_LECTEUR: ${{ inputs.essai && 'https://raw.githubusercontent.com/ietf-wg-cellar/matroska-test-files/master/test_files/test5.mkv' || '' }}
@@ -243,24 +229,22 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tv/package-lock.json
-      # ccache : les fichiers C/C++/Obj-C de React Native déjà compilés ne le sont plus (le gros du temps).
-      - run: brew install ccache
+      # Cache de compilation d'Xcode 26 (Swift et Obj-C/C++ ; ccache ne voit pas le Swift des modules Expo) et CocoaPods.
       - uses: actions/cache@v4
         with:
           path: |
-            ~/Library/Caches/ccache
+            tv/ios/build/CompilationCache.noindex
             ~/Library/Caches/CocoaPods
           key: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-${{ hashFiles('tv/package-lock.json') }}-${{ github.run_id }}
           restore-keys: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-
       - run: npm ci
-      # Seule la ligne [Ccache] de pod install est gardée : elle dit si ccache est branché.
-      - run: npx expo prebuild --platform ios --clean | grep -i ccache || true
+      - run: npx expo prebuild --platform ios --clean > /dev/null
       - name: IPA sans signature
         if: ${{ !inputs.essai }}
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk appletvos -destination generic/platform=tvOS \
-            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
+            -derivedDataPath build COMPILATION_CACHE_ENABLE_CACHING=YES DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
           mkdir Payload && cp -R build/Build/Products/Release-appletvos/MeowWatch.app Payload/
           zip -qry ../Meow-Watch-AppleTV-Beta.ipa Payload
       - name: Release tvos-beta
@@ -279,7 +263,7 @@ jobs:
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk appletvsimulator -destination "generic/platform=tvOS Simulator" \
-            -derivedDataPath build ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
+            -derivedDataPath build COMPILATION_CACHE_ENABLE_CACHING=YES ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
           cd .. && mkdir -p captures
           dev=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("tvOS")) | .value[] | select(.name | test("4K"))][-1].udid')
           xcrun simctl boot "$dev"; xcrun simctl bootstatus "$dev"
@@ -291,9 +275,9 @@ jobs:
           for t in 15 30; do sleep 13; shot "lecture-${t}s"; done
           key 36; shot commandes
           xcrun simctl spawn "$dev" log show --last 3m --predicate 'process == "MeowWatch"' --style compact | grep -iE "error|exception|mpv" | tail -n 40 || true
-      - name: Statistiques ccache
+      - name: Taille du cache de compilation
         if: always()
-        run: ccache -s -v; grep -c ccache-clang ios/Pods/Pods.xcodeproj/project.pbxproj || true
+        run: du -sh ios/build/CompilationCache.noindex || true
       - uses: actions/upload-artifact@v4
         if: always() && inputs.essai
         with:
