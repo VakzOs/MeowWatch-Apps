@@ -31,8 +31,9 @@ on:
 
 # Un nouvel envoi annule la construction en cours de la même branche ; la vérification planifiée, elle, attend son tour
 # (toutes les 5 min, elle annulerait sinon chaque construction, qui dure bien plus longtemps).
+# La branche de ce dépôt fait partie du groupe : un essai lancé depuis une branche ne coupe pas une publication de main.
 concurrency:
-  group: applis-${{ inputs.beta && 'beta-' || '' }}${{ github.event.client_payload.branch || inputs.ref || 'main' }}
+  group: applis-${{ github.ref_name }}-${{ inputs.beta && 'beta-' || '' }}${{ github.event.client_payload.branch || inputs.ref || 'main' }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
