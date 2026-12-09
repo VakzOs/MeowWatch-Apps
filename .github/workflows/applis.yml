@@ -151,14 +151,13 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tv/package-lock.json
-      # Cache de compilation d'Xcode 26 (Swift et Obj-C/C++ ; ccache ne voit pas le Swift des modules Expo) et CocoaPods.
+      # Pods déjà téléchargés : prebuild en ~70 s au lieu de ~160 s. (ccache et le cache de compilation d'Xcode ont été
+      # essayés : aucun gain mesurable, le gros du temps est du Swift recompilé.)
       - uses: actions/cache@v4
         with:
-          path: |
-            tv/ios/build/CompilationCache.noindex
-            ~/Library/Caches/CocoaPods
-          key: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-${{ hashFiles('tv/package-lock.json') }}-${{ github.run_id }}
-          restore-keys: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-
+          path: ~/Library/Caches/CocoaPods
+          key: pods-${{ hashFiles('tv/package-lock.json') }}
+          restore-keys: pods-
       - run: npm ci
       - run: npx expo prebuild --platform ios --clean > /dev/null
       - name: IPA sans signature
@@ -166,7 +165,7 @@ jobs:
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk ${{ matrix.sdk }} -destination generic/platform=${{ matrix.dest }} \
-            -derivedDataPath build COMPILATION_CACHE_ENABLE_CACHING=YES DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
+            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
           mkdir Payload && cp -R build/Build/Products/Release-${{ matrix.sdk }}/MeowWatch.app Payload/
           zip -qry ../Meow-Watch-${{ matrix.name }}.ipa Payload
       - uses: actions/upload-artifact@v4
@@ -179,7 +178,7 @@ jobs:
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk ${{ matrix.sim }} -destination "generic/platform=${{ matrix.dest }} Simulator" \
-            -derivedDataPath build COMPILATION_CACHE_ENABLE_CACHING=YES ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
+            -derivedDataPath build ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
           cd .. && mkdir -p captures
           if [ "${{ matrix.tv }}" = "1" ]; then pat='tvOS'; name='4K'; else pat='iOS'; name='^iPhone [0-9]+ Pro$'; fi
           dev=$(xcrun simctl list devices available -j | jq -r --arg p "$pat" --arg n "$name" '[.devices | to_entries[] | select(.key | test($p)) | .value[] | select(.name | test($n))][-1].udid')
@@ -193,9 +192,6 @@ jobs:
           for t in 15 30; do sleep 13; shot "lecture-${t}s"; done
           key 36; shot commandes
           xcrun simctl spawn "$dev" log show --last 3m --predicate 'process == "MeowWatch"' --style compact | grep -iE "error|exception" | tail -n 20 || true
-      - name: Taille du cache de compilation
-        if: always()
-        run: du -sh ios/build/CompilationCache.noindex || true
       - uses: actions/upload-artifact@v4
         if: always() && needs.version.outputs.essai == 'true'
         with:
@@ -229,14 +225,13 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tv/package-lock.json
-      # Cache de compilation d'Xcode 26 (Swift et Obj-C/C++ ; ccache ne voit pas le Swift des modules Expo) et CocoaPods.
+      # Pods déjà téléchargés : prebuild en ~70 s au lieu de ~160 s. (ccache et le cache de compilation d'Xcode ont été
+      # essayés : aucun gain mesurable, le gros du temps est du Swift recompilé.)
       - uses: actions/cache@v4
         with:
-          path: |
-            tv/ios/build/CompilationCache.noindex
-            ~/Library/Caches/CocoaPods
-          key: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-${{ hashFiles('tv/package-lock.json') }}-${{ github.run_id }}
-          restore-keys: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-
+          path: ~/Library/Caches/CocoaPods
+          key: pods-${{ hashFiles('tv/package-lock.json') }}
+          restore-keys: pods-
       - run: npm ci
       - run: npx expo prebuild --platform ios --clean > /dev/null
       - name: IPA sans signature
@@ -244,7 +239,7 @@ jobs:
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk appletvos -destination generic/platform=tvOS \
-            -derivedDataPath build COMPILATION_CACHE_ENABLE_CACHING=YES DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
+            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
           mkdir Payload && cp -R build/Build/Products/Release-appletvos/MeowWatch.app Payload/
           zip -qry ../Meow-Watch-AppleTV-Beta.ipa Payload
       - name: Release tvos-beta
@@ -263,7 +258,7 @@ jobs:
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk appletvsimulator -destination "generic/platform=tvOS Simulator" \
-            -derivedDataPath build COMPILATION_CACHE_ENABLE_CACHING=YES ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
+            -derivedDataPath build ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
           cd .. && mkdir -p captures
           dev=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("tvOS")) | .value[] | select(.name | test("4K"))][-1].udid')
           xcrun simctl boot "$dev"; xcrun simctl bootstatus "$dev"
@@ -275,9 +270,6 @@ jobs:
           for t in 15 30; do sleep 13; shot "lecture-${t}s"; done
           key 36; shot commandes
           xcrun simctl spawn "$dev" log show --last 3m --predicate 'process == "MeowWatch"' --style compact | grep -iE "error|exception|mpv" | tail -n 40 || true
-      - name: Taille du cache de compilation
-        if: always()
-        run: du -sh ios/build/CompilationCache.noindex || true
       - uses: actions/upload-artifact@v4
         if: always() && inputs.essai
         with:
