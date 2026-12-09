@@ -167,7 +167,8 @@ jobs:
           key: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-${{ hashFiles('tv/package-lock.json') }}-${{ github.run_id }}
           restore-keys: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-
       - run: npm ci
-      - run: npx expo prebuild --platform ios --clean > /dev/null
+      # Seule la ligne [Ccache] de pod install est gardée : elle dit si ccache est branché.
+      - run: npx expo prebuild --platform ios --clean | grep -i ccache || true
       - name: IPA sans signature
         if: needs.version.outputs.essai != 'true'
         run: |
@@ -202,7 +203,7 @@ jobs:
           xcrun simctl spawn "$dev" log show --last 3m --predicate 'process == "MeowWatch"' --style compact | grep -iE "error|exception" | tail -n 20 || true
       - name: Statistiques ccache
         if: always()
-        run: ccache -s
+        run: ccache -s -v; grep -c ccache-clang ios/Pods/Pods.xcodeproj/project.pbxproj || true
       - uses: actions/upload-artifact@v4
         if: always() && needs.version.outputs.essai == 'true'
         with:
@@ -252,7 +253,8 @@ jobs:
           key: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-${{ hashFiles('tv/package-lock.json') }}-${{ github.run_id }}
           restore-keys: apple-${{ github.job }}-${{ matrix.name || 'beta' }}-
       - run: npm ci
-      - run: npx expo prebuild --platform ios --clean > /dev/null
+      # Seule la ligne [Ccache] de pod install est gardée : elle dit si ccache est branché.
+      - run: npx expo prebuild --platform ios --clean | grep -i ccache || true
       - name: IPA sans signature
         if: ${{ !inputs.essai }}
         run: |
@@ -291,7 +293,7 @@ jobs:
           xcrun simctl spawn "$dev" log show --last 3m --predicate 'process == "MeowWatch"' --style compact | grep -iE "error|exception|mpv" | tail -n 40 || true
       - name: Statistiques ccache
         if: always()
-        run: ccache -s
+        run: ccache -s -v; grep -c ccache-clang ios/Pods/Pods.xcodeproj/project.pbxproj || true
       - uses: actions/upload-artifact@v4
         if: always() && inputs.essai
         with:
