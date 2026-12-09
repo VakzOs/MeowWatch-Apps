@@ -149,6 +149,15 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: tv/package-lock.json
+      # Pods déjà téléchargés : prebuild en ~70 s au lieu de ~160 s. (ccache et le cache de compilation d'Xcode ont été
+      # essayés : aucun gain mesurable, le gros du temps est du Swift recompilé.)
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: pods-${{ hashFiles('tv/package-lock.json') }}
+          restore-keys: pods-
       - run: npm ci
       - run: npx expo prebuild --platform ios --clean > /dev/null
       - name: IPA sans signature
@@ -156,7 +165,7 @@ jobs:
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk ${{ matrix.sdk }} -destination generic/platform=${{ matrix.dest }} \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
+            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
           mkdir Payload && cp -R build/Build/Products/Release-${{ matrix.sdk }}/MeowWatch.app Payload/
           zip -qry ../Meow-Watch-${{ matrix.name }}.ipa Payload
       - uses: actions/upload-artifact@v4
@@ -169,7 +178,7 @@ jobs:
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk ${{ matrix.sim }} -destination "generic/platform=${{ matrix.dest }} Simulator" \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet build
+            -derivedDataPath build ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
           cd .. && mkdir -p captures
           if [ "${{ matrix.tv }}" = "1" ]; then pat='tvOS'; name='4K'; else pat='iOS'; name='^iPhone [0-9]+ Pro$'; fi
           dev=$(xcrun simctl list devices available -j | jq -r --arg p "$pat" --arg n "$name" '[.devices | to_entries[] | select(.key | test($p)) | .value[] | select(.name | test($n))][-1].udid')
@@ -214,6 +223,15 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: tv/package-lock.json
+      # Pods déjà téléchargés : prebuild en ~70 s au lieu de ~160 s. (ccache et le cache de compilation d'Xcode ont été
+      # essayés : aucun gain mesurable, le gros du temps est du Swift recompilé.)
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: pods-${{ hashFiles('tv/package-lock.json') }}
+          restore-keys: pods-
       - run: npm ci
       - run: npx expo prebuild --platform ios --clean > /dev/null
       - name: IPA sans signature
@@ -221,7 +239,7 @@ jobs:
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk appletvos -destination generic/platform=tvOS \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
+            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
           mkdir Payload && cp -R build/Build/Products/Release-appletvos/MeowWatch.app Payload/
           zip -qry ../Meow-Watch-AppleTV-Beta.ipa Payload
       - name: Release tvos-beta
@@ -240,7 +258,7 @@ jobs:
         run: |
           cd ios
           xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk appletvsimulator -destination "generic/platform=tvOS Simulator" \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet build
+            -derivedDataPath build ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
           cd .. && mkdir -p captures
           dev=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("tvOS")) | .value[] | select(.name | test("4K"))][-1].udid')
           xcrun simctl boot "$dev"; xcrun simctl bootstatus "$dev"
