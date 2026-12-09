@@ -101,6 +101,23 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v5
+      # Moteur torrent (moteur-torrent/, en Rust) : libmw_torrent.so pour les deux ABI de l'appli, dans le module
+      # mpv-player (jniLibs). Sans lui, l'appli marche sans torrents.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: moteur-torrent -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Moteur torrent
+        if: hashFiles('moteur-torrent/Cargo.toml') != ''
+        working-directory: moteur-torrent
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -P 26 -o ../tv/modules/mpv-player/android/src/main/jniLibs build --release
       - run: npm ci
       - run: npm run prebuild
       - name: APK
@@ -158,6 +175,20 @@ jobs:
           path: ~/Library/Caches/CocoaPods
           key: pods-${{ hashFiles('tv/package-lock.json') }}
           restore-keys: pods-
+      # Moteur torrent, iPhone seulement (tvOS n'est pas une cible Rust stable) : libmw_torrent.a pour l'iPhone et le
+      # simulateur, avant « pod install » qui ne la lie que si elle existe (tv/modules/mpv-player/ios/MpvPlayer.podspec).
+      - name: Moteur torrent (iPhone)
+        if: matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
+        working-directory: moteur-torrent
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "16.4"
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          for c in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do cargo build --release --lib --target $c; done
+          t=../tv/modules/mpv-player/ios/torrent; mkdir -p $t/ios $t/sim
+          cp target/aarch64-apple-ios/release/libmw_torrent.a $t/ios/
+          # Simulateur : arm64 et x86_64 (Xcode construit les deux pour « generic/platform=iOS Simulator »).
+          lipo -create target/aarch64-apple-ios-sim/release/libmw_torrent.a target/x86_64-apple-ios/release/libmw_torrent.a -output $t/sim/libmw_torrent.a
       - run: npm ci
       - run: npx expo prebuild --platform ios --clean > /dev/null
       - name: IPA sans signature
