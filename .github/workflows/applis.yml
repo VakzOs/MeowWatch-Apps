@@ -31,8 +31,9 @@ on:
 
 # Un nouvel envoi annule la construction en cours de la même branche ; la vérification planifiée, elle, attend son tour
 # (toutes les 5 min, elle annulerait sinon chaque construction, qui dure bien plus longtemps).
+# La branche de ce dépôt fait partie du groupe : un essai lancé depuis une branche ne coupe pas une publication de main.
 concurrency:
-  group: applis-${{ inputs.beta && 'beta-' || '' }}${{ github.event.client_payload.branch || inputs.ref || 'main' }}
+  group: applis-${{ github.ref_name }}-${{ inputs.beta && 'beta-' || '' }}${{ github.event.client_payload.branch || inputs.ref || 'main' }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
@@ -177,18 +178,28 @@ jobs:
           restore-keys: pods-
       # Moteur torrent, iPhone seulement (tvOS n'est pas une cible Rust stable) : libmw_torrent.a pour l'iPhone et le
       # simulateur, avant « pod install » qui ne la lie que si elle existe (tv/modules/mpv-player/ios/MpvPlayer.podspec).
+      - uses: swatinem/rust-cache@v2
+        if: matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
+        with:
+          workspaces: moteur-torrent -> target
+          key: ${{ needs.version.outputs.essai }}
       - name: Moteur torrent (iPhone)
         if: matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
         working-directory: moteur-torrent
         env:
           IPHONEOS_DEPLOYMENT_TARGET: "16.4"
+          ESSAI: ${{ needs.version.outputs.essai }}
         run: |
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-          for c in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do cargo build --release --lib --target $c; done
+          # Une seule cible : l'appareil pour publier, le simulateur arm64 pour les essais (construits en ARCHS=arm64).
           t=../tv/modules/mpv-player/ios/torrent; mkdir -p $t/ios $t/sim
-          cp target/aarch64-apple-ios/release/libmw_torrent.a $t/ios/
-          # Simulateur : arm64 et x86_64 (Xcode construit les deux pour « generic/platform=iOS Simulator »).
-          lipo -create target/aarch64-apple-ios-sim/release/libmw_torrent.a target/x86_64-apple-ios/release/libmw_torrent.a -output $t/sim/libmw_torrent.a
+          if [ "$ESSAI" = "true" ]; then
+            rustup target add aarch64-apple-ios-sim; cargo build --release --lib --target aarch64-apple-ios-sim
+            cp target/aarch64-apple-ios-sim/release/libmw_torrent.a $t/sim/
+            touch $t/ios/libmw_torrent.a # le podspec n'active le moteur que si ce fichier existe ; inutilisé au simulateur
+          else
+            rustup target add aarch64-apple-ios; cargo build --release --lib --target aarch64-apple-ios
+            cp target/aarch64-apple-ios/release/libmw_torrent.a $t/ios/
+          fi
       - run: npm ci
       - run: npx expo prebuild --platform ios --clean > /dev/null
       - name: IPA sans signature
