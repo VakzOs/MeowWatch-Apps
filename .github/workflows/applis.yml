@@ -110,7 +110,8 @@ jobs:
           gradle-home-cache-excludes: caches/build-cache-1
       # Quand seul le JavaScript change, le Kotlin et le C++ sont les mêmes : on reprend leur compilation de la fois
       # d'avant (cache de Gradle, ccache) au lieu de la refaire. Rangé par dépendances : un package-lock.json nouveau
-      # repart du cache précédent et enregistre le sien.
+      # repart du cache précédent et enregistre le sien. Une dépendance qui apporte un plugin Gradle (expo-updates...)
+      # ou une montée de version d'Expo / React Native change toutes les clés : cette fois-là, tout est recompilé.
       - uses: actions/cache@v4
         with:
           path: |
