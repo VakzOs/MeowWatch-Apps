@@ -6,6 +6,8 @@
 #   essai : "true" = essais dans les simulateurs Apple TV et iPhone, sans publication
 # Publication : si la version de tv/app.json n'a pas encore de Release android-vX.Y.Z / tvos-vX.Y.Z ici, ou celle de
 # desktop/src-tauri/tauri.conf.json de Release windows-vX.Y.Z (mises à jour signées : secret TAURI_SIGNING_PRIVATE_KEY).
+# Avec chaque version télé/téléphone, son JavaScript est aussi déposé dans la Release js-<système>-<version native> :
+# les applis déjà installées de cette version native se mettent à jour sans réinstallation (job « js »).
 name: Applis
 
 on:
@@ -102,6 +104,19 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-home-cache-excludes: caches/build-cache-1
+      # Quand seul le JavaScript change, le Kotlin et le C++ sont les mêmes : on reprend leur compilation de la fois
+      # d'avant (cache de Gradle, ccache) au lieu de la refaire. Rangé par dépendances : un package-lock.json nouveau
+      # repart du cache précédent et enregistre le sien. Une dépendance qui apporte un plugin Gradle (expo-updates...)
+      # ou une montée de version d'Expo / React Native change toutes les clés : cette fois-là, tout est recompilé.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/build-cache-1
+            ~/.cache/ccache
+          key: natif-android-${{ hashFiles('tv/package-lock.json') }}
+          restore-keys: natif-android-
       # Moteur torrent (moteur-torrent/, en Rust) : libmw_torrent.so pour les deux ABI de l'appli, dans le module
       # mpv-player (jniLibs). Sans lui, l'appli marche sans torrents.
       - uses: dtolnay/rust-toolchain@stable
@@ -130,7 +145,13 @@ jobs:
           export MW_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
           if [ -z "$ANDROID_KEYSTORE" ]; then echo "::error::Secret ANDROID_KEYSTORE manquant"; exit 1; fi
           echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/meowwatch.jks"; export MW_KEYSTORE="$RUNNER_TEMP/meowwatch.jks"
-          cd android && ./gradlew assembleRelease --no-daemon -q
+          # ccache pour tous les modules C++ (CMake lit ces variables). Le compilateur est reconnu à sa version, pas à
+          # sa date : celle-ci change à chaque mise à jour de la machine. Sans ccache, on compile normalement.
+          if sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }; then
+            export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache CCACHE_COMPILERCHECK="%compiler% --version"
+          fi
+          cd android && ./gradlew assembleRelease --no-daemon -q --build-cache
+          ccache -s || true
           cp app/build/outputs/apk/release/app-release.apk ../Meow-Watch-TV.apk
       - name: Release
         env:
@@ -156,6 +177,7 @@ jobs:
     env:
       EXPO_TV: ${{ matrix.tv }}
       MW_IPHONE: ${{ matrix.tv == '0' && '1' || '' }}
+      SDK: ${{ needs.version.outputs.essai == 'true' && matrix.sim || matrix.sdk }}
       # Construction d'essai : le lecteur s'ouvre sans compte et lit ce MKV de test (plusieurs pistes audio et sous-titres).
       EXPO_PUBLIC_ESSAI_LECTEUR: ${{ needs.version.outputs.essai == 'true' && 'https://raw.githubusercontent.com/ietf-wg-cellar/matroska-test-files/master/test_files/test5.mkv' || '' }}
     steps:
@@ -169,9 +191,26 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tv/package-lock.json
+      # Appli déjà compilée : quand seul le JavaScript change (tv/src, app/src, numéro de version), on reprend l'appli de
+      # la dernière construction et on n'y remplace que le JavaScript (quelques minutes au lieu de 15 à 40).
+      # La clé change dès qu'un fichier natif change : tout tv/ sauf src/ et la version d'app.json, plus le moteur
+      # torrent, Xcode et cette recette. Mêmes fichiers que la version native de l'appli (tv/app.config.js) : une
+      # appli reprise du cache porte donc toujours la bonne.
+      - id: cle
+        run: |
+          set -o pipefail
+          t=$(printf '\t')
+          { git ls-tree -r HEAD . ../moteur-torrent | grep -v -e "${t}src/" -e "${t}app.json$"
+            jq 'del(.expo.version)' app.json; xcodebuild -version; } | shasum -a 256 | cut -c1-16 | sed 's/^/natif=/' >> "$GITHUB_OUTPUT"
+      - id: natif
+        uses: actions/cache@v4
+        with:
+          path: tv/ios/build/Build/Products/Release-${{ env.SDK }}/MeowWatch.app
+          key: natif-${{ matrix.name }}-${{ env.SDK }}-${{ steps.cle.outputs.natif }}-${{ github.workflow_sha }}
       # Pods déjà téléchargés : prebuild en ~70 s au lieu de ~160 s. (ccache et le cache de compilation d'Xcode ont été
       # essayés : aucun gain mesurable, le gros du temps est du Swift recompilé.)
       - uses: actions/cache@v4
+        if: steps.natif.outputs.cache-hit != 'true'
         with:
           path: ~/Library/Caches/CocoaPods
           key: pods-${{ hashFiles('tv/package-lock.json') }}
@@ -179,12 +218,12 @@ jobs:
       # Moteur torrent, iPhone seulement (tvOS n'est pas une cible Rust stable) : libmw_torrent.a pour l'iPhone et le
       # simulateur, avant « pod install » qui ne la lie que si elle existe (tv/modules/mpv-player/ios/MpvPlayer.podspec).
       - uses: swatinem/rust-cache@v2
-        if: matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
+        if: steps.natif.outputs.cache-hit != 'true' && matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
         with:
           workspaces: moteur-torrent -> target
           key: ${{ needs.version.outputs.essai }}
       - name: Moteur torrent (iPhone)
-        if: matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
+        if: steps.natif.outputs.cache-hit != 'true' && matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
         working-directory: moteur-torrent
         env:
           IPHONEOS_DEPLOYMENT_TARGET: "16.4"
@@ -202,13 +241,46 @@ jobs:
           fi
       - run: npm ci
       - run: npx expo prebuild --platform ios --clean > /dev/null
+        if: steps.natif.outputs.cache-hit != 'true'
+      - name: Compilation
+        if: steps.natif.outputs.cache-hit != 'true'
+        run: |
+          cd ios
+          if [ "${{ needs.version.outputs.essai }}" = "true" ]; then a=(-destination "generic/platform=${{ matrix.dest }} Simulator" ARCHS=arm64)
+          else a=(-destination "generic/platform=${{ matrix.dest }}" CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=); fi
+          xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk "$SDK" "${a[@]}" \
+            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
+      # Ce que le JavaScript et la version changent dans l'appli, refait comme Xcode le fait : le JavaScript (script de
+      # React Native, lancé par Xcode d'habitude), la configuration lue par l'appli (sa version, pour « mise à jour
+      # disponible »), la description du JavaScript embarqué (expo-updates) et le numéro de version affiché par le système.
+      - name: JavaScript dans l'appli déjà compilée
+        if: steps.natif.outputs.cache-hit == 'true'
+        env:
+          CONFIGURATION: Release
+          PLATFORM_NAME: ${{ env.SDK }}
+          UNLOCALIZED_RESOURCES_FOLDER_PATH: MeowWatch.app
+          BUNDLE_COMMAND: export:embed
+        run: |
+          export PROJECT_ROOT="$PWD" CONFIGURATION_BUILD_DIR="$PWD/ios/build/Build/Products/Release-$SDK" NODE_BINARY="$(command -v node)"
+          export ENTRY_FILE="$(node -e "require('expo/scripts/resolveAppEntry')" "$PWD" ios absolute | tail -n 1)"
+          export CLI_PATH="$(node --print "require.resolve('@expo/cli', { paths: [require.resolve('expo/package.json')] })")"
+          app="$CONFIGURATION_BUILD_DIR/MeowWatch.app"
+          node_modules/react-native/scripts/react-native-xcode.sh > js.log 2>&1 || { tail -n 40 js.log; exit 1; }
+          ls -l "$app/main.jsbundle"
+          c=$(find "$app" -path "*EXConstants.bundle/app.config"); [ -f "$c" ]
+          node node_modules/expo-constants/scripts/getAppConfig.js "$PWD" "$(dirname "$c")" ios false production
+          if [ -d node_modules/expo-updates ]; then
+            u=$(find "$app" -path "*EXUpdates.bundle/app.manifest"); [ -f "$u" ]
+            node node_modules/expo-updates/utils/build/createUpdatesResources.js ios "$PWD" "$(dirname "$u")" all "$ENTRY_FILE" production > /dev/null
+          fi
+          for p in "$app/Info.plist" "$app"/PlugIns/*.appex/Info.plist; do
+            if [ -f "$p" ]; then plutil -replace CFBundleShortVersionString -string "$(jq -r .expo.version app.json)" "$p"; fi
+          done
       - name: IPA sans signature
         if: needs.version.outputs.essai != 'true'
         run: |
           cd ios
-          xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk ${{ matrix.sdk }} -destination generic/platform=${{ matrix.dest }} \
-            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
-          mkdir Payload && cp -R build/Build/Products/Release-${{ matrix.sdk }}/MeowWatch.app Payload/
+          mkdir Payload && cp -R build/Build/Products/Release-$SDK/MeowWatch.app Payload/
           zip -qry ../Meow-Watch-${{ matrix.name }}.ipa Payload
       - uses: actions/upload-artifact@v4
         if: needs.version.outputs.essai != 'true'
@@ -218,10 +290,7 @@ jobs:
       - name: Essai dans le simulateur
         if: needs.version.outputs.essai == 'true'
         run: |
-          cd ios
-          xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk ${{ matrix.sim }} -destination "generic/platform=${{ matrix.dest }} Simulator" \
-            -derivedDataPath build ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
-          cd .. && mkdir -p captures
+          mkdir -p captures
           if [ "${{ matrix.tv }}" = "1" ]; then pat='tvOS'; name='4K'; else pat='iOS'; name='^iPhone [0-9]+ Pro$'; fi
           dev=$(xcrun simctl list devices available -j | jq -r --arg p "$pat" --arg n "$name" '[.devices | to_entries[] | select(.key | test($p)) | .value[] | select(.name | test($n))][-1].udid')
           xcrun simctl boot "$dev"; xcrun simctl bootstatus "$dev"
@@ -318,6 +387,57 @@ jobs:
           name: captures-AppleTV-Beta
           path: tv/captures
 
+  # Mises à jour sans réinstallation (expo-updates) : le JavaScript de chaque appli, déposé dans la Release
+  # « js-<système>-<version native> ». Le site le donne aux applis installées de cette version native (/api/tv/maj) ;
+  # elles le téléchargent ici. Rien tant que MeowWatch n'a pas outils/maj-js.mjs.
+  js:
+    needs: version
+    if: needs.version.outputs.android == 'true' || needs.version.outputs.apple == 'true'
+    strategy:
+      matrix:
+        include:
+          - { systeme: android, tv: "1" }
+          - { systeme: ios, tv: "1" }
+          - { systeme: ios, tv: "0" }
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: tv
+    env:
+      EXPO_TV: ${{ matrix.tv }}
+      MW_IPHONE: ${{ matrix.tv == '0' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: VakzOs/MeowWatch
+          ref: ${{ env.REF }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tv/package-lock.json
+      - run: npm ci
+        if: hashFiles('outils/maj-js.mjs') != ''
+      - name: Publication
+        if: hashFiles('outils/maj-js.mjs') != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npx expo export --platform ${{ matrix.systeme }} --output-dir dist > /dev/null
+          tag=$(node ../outils/maj-js.mjs dist ${{ matrix.systeme }})
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || gh release create "$tag" --repo "$GITHUB_REPOSITORY" --latest=false \
+            --title "JavaScript $tag" --notes "Mise à jour JavaScript des applis de cette version native : téléchargée par les applis, rien à installer."
+          # Seulement les nouveaux fichiers (les autres servent déjà aux applis), et le manifeste en dernier : les applis
+          # ne le voient qu'une fois ses fichiers en place.
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > deja.txt
+          new=(); for f in dist/publier/*; do n=$(basename "$f"); [ "$n" = manifest.json ] || grep -qxF "$n" deja.txt || new+=("$f"); done
+          [ ${#new[@]} -eq 0 ] || gh release upload "$tag" "${new[@]}" --repo "$GITHUB_REPOSITORY"
+          gh release upload "$tag" dist/publier/manifest.json --repo "$GITHUB_REPOSITORY" --clobber
+          echo "$tag : version $(jq -r .extra.expoClient.version dist/publier/manifest.json), ${#new[@]} nouveau(x) fichier(s)"
+
   release-apple:
     needs: [version, apple]
     if: needs.version.outputs.apple == 'true'
@@ -342,6 +462,11 @@ jobs:
     needs: version
     if: needs.version.outputs.windows == 'true'
     runs-on: windows-latest
+    # Sans l'optimisation en un seul bloc demandée par les Cargo.toml (lto = true, codegen-units = 1), refaite en entier
+    # à chaque version : 7 min 06 -> 3 min 38 mesurées ici, pour un installateur plus gros de 4 % (1,6 Mo).
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     permissions:
       contents: write
     steps:
