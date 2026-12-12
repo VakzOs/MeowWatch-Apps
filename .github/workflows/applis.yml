@@ -462,6 +462,11 @@ jobs:
     needs: version
     if: needs.version.outputs.windows == 'true'
     runs-on: windows-latest
+    # Sans l'optimisation en un seul bloc demandée par les Cargo.toml (lto = true, codegen-units = 1), refaite en entier
+    # à chaque version : 7 min 06 -> 3 min 38 mesurées ici, pour un installateur plus gros de 4 % (1,6 Mo).
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     permissions:
       contents: write
     steps:
