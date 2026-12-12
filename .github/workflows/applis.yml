@@ -156,6 +156,7 @@ jobs:
     env:
       EXPO_TV: ${{ matrix.tv }}
       MW_IPHONE: ${{ matrix.tv == '0' && '1' || '' }}
+      SDK: ${{ needs.version.outputs.essai == 'true' && matrix.sim || matrix.sdk }}
       # Construction d'essai : le lecteur s'ouvre sans compte et lit ce MKV de test (plusieurs pistes audio et sous-titres).
       EXPO_PUBLIC_ESSAI_LECTEUR: ${{ needs.version.outputs.essai == 'true' && 'https://raw.githubusercontent.com/ietf-wg-cellar/matroska-test-files/master/test_files/test5.mkv' || '' }}
     steps:
@@ -169,9 +170,25 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tv/package-lock.json
+      # Appli déjà compilée : quand seul le JavaScript change (tv/src, app/src, numéro de version), on reprend l'appli de
+      # la dernière construction et on n'y remplace que le JavaScript (quelques minutes au lieu de 15 à 40).
+      # La clé change dès qu'un fichier natif change : tout tv/ sauf src/, le natif Android et la version d'app.json,
+      # plus le moteur torrent, Xcode et cette recette.
+      - id: cle
+        run: |
+          set -o pipefail
+          t=$(printf '\t')
+          { git ls-tree -r HEAD . ../moteur-torrent | grep -v -e "${t}src/" -e "${t}app.json$" -e "${t}modules/mpv-player/android/"
+            jq 'del(.expo.version)' app.json; xcodebuild -version; } | shasum -a 256 | cut -c1-16 | sed 's/^/natif=/' >> "$GITHUB_OUTPUT"
+      - id: natif
+        uses: actions/cache@v4
+        with:
+          path: tv/ios/build/Build/Products/Release-${{ env.SDK }}/MeowWatch.app
+          key: natif-${{ matrix.name }}-${{ env.SDK }}-${{ steps.cle.outputs.natif }}-${{ github.workflow_sha }}
       # Pods déjà téléchargés : prebuild en ~70 s au lieu de ~160 s. (ccache et le cache de compilation d'Xcode ont été
       # essayés : aucun gain mesurable, le gros du temps est du Swift recompilé.)
       - uses: actions/cache@v4
+        if: steps.natif.outputs.cache-hit != 'true'
         with:
           path: ~/Library/Caches/CocoaPods
           key: pods-${{ hashFiles('tv/package-lock.json') }}
@@ -179,12 +196,12 @@ jobs:
       # Moteur torrent, iPhone seulement (tvOS n'est pas une cible Rust stable) : libmw_torrent.a pour l'iPhone et le
       # simulateur, avant « pod install » qui ne la lie que si elle existe (tv/modules/mpv-player/ios/MpvPlayer.podspec).
       - uses: swatinem/rust-cache@v2
-        if: matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
+        if: steps.natif.outputs.cache-hit != 'true' && matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
         with:
           workspaces: moteur-torrent -> target
           key: ${{ needs.version.outputs.essai }}
       - name: Moteur torrent (iPhone)
-        if: matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
+        if: steps.natif.outputs.cache-hit != 'true' && matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
         working-directory: moteur-torrent
         env:
           IPHONEOS_DEPLOYMENT_TARGET: "16.4"
@@ -202,13 +219,42 @@ jobs:
           fi
       - run: npm ci
       - run: npx expo prebuild --platform ios --clean > /dev/null
+        if: steps.natif.outputs.cache-hit != 'true'
+      - name: Compilation
+        if: steps.natif.outputs.cache-hit != 'true'
+        run: |
+          cd ios
+          if [ "${{ needs.version.outputs.essai }}" = "true" ]; then a=(-destination "generic/platform=${{ matrix.dest }} Simulator" ARCHS=arm64)
+          else a=(-destination "generic/platform=${{ matrix.dest }}" CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=); fi
+          xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk "$SDK" "${a[@]}" \
+            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
+      # Les trois choses que le JavaScript et la version changent dans l'appli, refaites comme Xcode les fait : le
+      # JavaScript (script de React Native, lancé par Xcode d'habitude), la configuration lue par l'appli (sa version,
+      # pour « mise à jour disponible ») et le numéro de version affiché par le système.
+      - name: JavaScript dans l'appli déjà compilée
+        if: steps.natif.outputs.cache-hit == 'true'
+        env:
+          CONFIGURATION: Release
+          PLATFORM_NAME: ${{ env.SDK }}
+          UNLOCALIZED_RESOURCES_FOLDER_PATH: MeowWatch.app
+          BUNDLE_COMMAND: export:embed
+        run: |
+          export PROJECT_ROOT="$PWD" CONFIGURATION_BUILD_DIR="$PWD/ios/build/Build/Products/Release-$SDK" NODE_BINARY="$(command -v node)"
+          export ENTRY_FILE="$(node -e "require('expo/scripts/resolveAppEntry')" "$PWD" ios absolute | tail -n 1)"
+          export CLI_PATH="$(node --print "require.resolve('@expo/cli', { paths: [require.resolve('expo/package.json')] })")"
+          app="$CONFIGURATION_BUILD_DIR/MeowWatch.app"
+          node_modules/react-native/scripts/react-native-xcode.sh > js.log 2>&1 || { tail -n 40 js.log; exit 1; }
+          ls -l "$app/main.jsbundle"
+          c=$(find "$app" -path "*EXConstants.bundle/app.config"); [ -f "$c" ]
+          node node_modules/expo-constants/scripts/getAppConfig.js "$PWD" "$(dirname "$c")" ios false production
+          for p in "$app/Info.plist" "$app"/PlugIns/*.appex/Info.plist; do
+            if [ -f "$p" ]; then plutil -replace CFBundleShortVersionString -string "$(jq -r .expo.version app.json)" "$p"; fi
+          done
       - name: IPA sans signature
         if: needs.version.outputs.essai != 'true'
         run: |
           cd ios
-          xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk ${{ matrix.sdk }} -destination generic/platform=${{ matrix.dest }} \
-            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
-          mkdir Payload && cp -R build/Build/Products/Release-${{ matrix.sdk }}/MeowWatch.app Payload/
+          mkdir Payload && cp -R build/Build/Products/Release-$SDK/MeowWatch.app Payload/
           zip -qry ../Meow-Watch-${{ matrix.name }}.ipa Payload
       - uses: actions/upload-artifact@v4
         if: needs.version.outputs.essai != 'true'
@@ -218,10 +264,7 @@ jobs:
       - name: Essai dans le simulateur
         if: needs.version.outputs.essai == 'true'
         run: |
-          cd ios
-          xcodebuild -workspace MeowWatch.xcworkspace -scheme MeowWatch -configuration Release -sdk ${{ matrix.sim }} -destination "generic/platform=${{ matrix.dest }} Simulator" \
-            -derivedDataPath build ARCHS=arm64 DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO -quiet build
-          cd .. && mkdir -p captures
+          mkdir -p captures
           if [ "${{ matrix.tv }}" = "1" ]; then pat='tvOS'; name='4K'; else pat='iOS'; name='^iPhone [0-9]+ Pro$'; fi
           dev=$(xcrun simctl list devices available -j | jq -r --arg p "$pat" --arg n "$name" '[.devices | to_entries[] | select(.key | test($p)) | .value[] | select(.name | test($n))][-1].udid')
           xcrun simctl boot "$dev"; xcrun simctl bootstatus "$dev"
