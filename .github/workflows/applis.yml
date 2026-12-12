@@ -73,6 +73,8 @@ jobs:
           # Bêta Apple TV : rien d'autre n'est construit.
           if [ "${{ inputs.beta }}" = "true" ]; then echo "beta=true" >> "$GITHUB_OUTPUT"; echo "essai=false" >> "$GITHUB_OUTPUT"; echo "android=false" >> "$GITHUB_OUTPUT"; echo "apple=false" >> "$GITHUB_OUTPUT"; echo "windows=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo "beta=false" >> "$GITHUB_OUTPUT"
+          # TEMPORAIRE (essai de la recette, à retirer avant fusion) : Windows construit sans rien publier.
+          if [ "$ESSAI" != "true" ]; then for o in essai=false android=false apple=false windows=true; do echo "$o" >> "$GITHUB_OUTPUT"; done; exit 0; fi
           if [ "$ESSAI" = "true" ]; then echo "essai=true" >> "$GITHUB_OUTPUT"; echo "android=false" >> "$GITHUB_OUTPUT"; echo "apple=false" >> "$GITHUB_OUTPUT"
           else echo "essai=false" >> "$GITHUB_OUTPUT"; echo "android=$(new android-v$v)" >> "$GITHUB_OUTPUT"; echo "apple=$(new tvos-v$v)" >> "$GITHUB_OUTPUT"; fi
           # Windows : jamais sans la clé, sinon l'appli installée refuserait la mise à jour.
@@ -392,7 +394,7 @@ jobs:
   # elles le téléchargent ici. Rien tant que MeowWatch n'a pas outils/maj-js.mjs.
   js:
     needs: version
-    if: needs.version.outputs.android == 'true' || needs.version.outputs.apple == 'true'
+    if: false # TEMPORAIRE
     strategy:
       matrix:
         include:
@@ -461,6 +463,17 @@ jobs:
   windows:
     needs: version
     if: needs.version.outputs.windows == 'true'
+    # TEMPORAIRE : trois réglages comparés
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lto: fat, cgu: 1 }
+          - { lto: thin, cgu: 16 }
+          - { lto: "off", cgu: 16 }
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.cgu }}
     runs-on: windows-latest
     permissions:
       contents: write
@@ -502,11 +515,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           projectPath: desktop
-          tagName: windows-v__VERSION__
-          releaseName: Meow Watch pour Windows __VERSION__
-          releaseBody: "Télécharge « Installer-Meow-Watch.exe » (ou meowwatch.vkzdev.com/windows.exe) et lance-le. Si Meow Watch est déjà installé, il se met à jour tout seul."
-          releaseDraft: false
-          prerelease: false
       - name: Installateur Meow Watch
         shell: pwsh
         env:
@@ -519,4 +527,11 @@ jobs:
           npx tauri build --no-bundle
           Pop-Location
           Copy-Item desktop/setup/src-tauri/target/release/meow-watch-setup.exe Installer-Meow-Watch.exe
-          gh release upload "windows-v$version" Installer-Meow-Watch.exe --clobber --repo ${{ github.repository }}
+          # TEMPORAIRE : tailles, puis l'appli lancée 20 s pour voir qu'elle tient debout
+          Get-Item desktop/src-tauri/target/release/meow-watch.exe, $nsis.FullName, Installer-Meow-Watch.exe | ForEach-Object { "TAILLE {0} {1}" -f $_.Name, $_.Length }
+          $p = Start-Process desktop/src-tauri/target/release/meow-watch.exe -PassThru
+          Start-Sleep 20
+          $w = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+          $enfants = (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | ForEach-Object Name) -join ","
+          "LANCEMENT sortie=$($p.HasExited) fenetre='$($w.MainWindowTitle)' enfants=$enfants"
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
