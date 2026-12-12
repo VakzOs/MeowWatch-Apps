@@ -104,6 +104,18 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-home-cache-excludes: caches/build-cache-1
+      # Quand seul le JavaScript change, le Kotlin et le C++ sont les mêmes : on reprend leur compilation de la fois
+      # d'avant (cache de Gradle, ccache) au lieu de la refaire. Rangé par dépendances : un package-lock.json nouveau
+      # repart du cache précédent et enregistre le sien.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/build-cache-1
+            ~/.cache/ccache
+          key: natif-android-${{ hashFiles('tv/package-lock.json') }}
+          restore-keys: natif-android-
       # Moteur torrent (moteur-torrent/, en Rust) : libmw_torrent.so pour les deux ABI de l'appli, dans le module
       # mpv-player (jniLibs). Sans lui, l'appli marche sans torrents.
       - uses: dtolnay/rust-toolchain@stable
@@ -132,7 +144,13 @@ jobs:
           export MW_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
           if [ -z "$ANDROID_KEYSTORE" ]; then echo "::error::Secret ANDROID_KEYSTORE manquant"; exit 1; fi
           echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/meowwatch.jks"; export MW_KEYSTORE="$RUNNER_TEMP/meowwatch.jks"
-          cd android && ./gradlew assembleRelease --no-daemon -q
+          # ccache pour tous les modules C++ (CMake lit ces variables). Le compilateur est reconnu à sa version, pas à
+          # sa date : celle-ci change à chaque mise à jour de la machine. Sans ccache, on compile normalement.
+          if sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }; then
+            export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache CCACHE_COMPILERCHECK="%compiler% --version"
+          fi
+          cd android && ./gradlew assembleRelease --no-daemon -q --build-cache
+          ccache -s || true
           cp app/build/outputs/apk/release/app-release.apk ../Meow-Watch-TV.apk
       - name: Release
         env:
