@@ -73,8 +73,6 @@ jobs:
           # Bêta Apple TV : rien d'autre n'est construit.
           if [ "${{ inputs.beta }}" = "true" ]; then echo "beta=true" >> "$GITHUB_OUTPUT"; echo "essai=false" >> "$GITHUB_OUTPUT"; echo "android=false" >> "$GITHUB_OUTPUT"; echo "apple=false" >> "$GITHUB_OUTPUT"; echo "windows=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo "beta=false" >> "$GITHUB_OUTPUT"
-          # TEMPORAIRE (essai de la recette, à retirer avant fusion) : APK construit sans rien publier.
-          if [ "$ESSAI" != "true" ]; then for o in essai=false android=true apple=false windows=false; do echo "$o" >> "$GITHUB_OUTPUT"; done; exit 0; fi
           if [ "$ESSAI" = "true" ]; then echo "essai=true" >> "$GITHUB_OUTPUT"; echo "android=false" >> "$GITHUB_OUTPUT"; echo "apple=false" >> "$GITHUB_OUTPUT"
           else echo "essai=false" >> "$GITHUB_OUTPUT"; echo "android=$(new android-v$v)" >> "$GITHUB_OUTPUT"; echo "apple=$(new tvos-v$v)" >> "$GITHUB_OUTPUT"; fi
           # Windows : jamais sans la clé, sinon l'appli installée refuserait la mise à jour.
@@ -156,7 +154,6 @@ jobs:
           ccache -s || true
           cp app/build/outputs/apk/release/app-release.apk ../Meow-Watch-TV.apk
       - name: Release
-        if: false # TEMPORAIRE
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: android-v${{ needs.version.outputs.version }}
@@ -395,7 +392,7 @@ jobs:
   # elles le téléchargent ici. Rien tant que MeowWatch n'a pas outils/maj-js.mjs.
   js:
     needs: version
-    if: false # TEMPORAIRE
+    if: needs.version.outputs.android == 'true' || needs.version.outputs.apple == 'true'
     strategy:
       matrix:
         include:
