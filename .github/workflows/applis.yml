@@ -68,8 +68,6 @@ jobs:
           TAURI_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
           v=$(jq -r .expo.version tv/app.json); echo "version=$v" >> "$GITHUB_OUTPUT"
-          # TEMPORAIRE (essai de la recette, à retirer avant fusion) : IPA construits sans rien publier.
-          if [ "$ESSAI" != "true" ]; then for o in beta=false essai=false android=false windows=false apple=true; do echo "$o" >> "$GITHUB_OUTPUT"; done; exit 0; fi
           w=$(jq -r .version desktop/src-tauri/tauri.conf.json)
           new() { gh release view "$1" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && echo false || echo true; }
           # Bêta Apple TV : rien d'autre n'est construit.
@@ -423,7 +421,7 @@ jobs:
 
   release-apple:
     needs: [version, apple]
-    if: false # TEMPORAIRE
+    if: needs.version.outputs.apple == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
