@@ -43,6 +43,11 @@ env:
   ESSAI: ${{ github.event.client_payload.essai || inputs.essai || false }}
   EXPO_PUBLIC_API_URL: https://meowwatch.vkzdev.com
 
+# Lecture seule par défaut ; les jobs qui publient demandent l'écriture eux-mêmes. Les actions sont figées par commit : une
+# étiquette (« @v5 ») peut être déplacée par qui prend le compte de son auteur, et ces jobs voient les clés de signature.
+permissions:
+  contents: read
+
 jobs:
   version:
     runs-on: ubuntu-latest
@@ -54,11 +59,12 @@ jobs:
       windows: ${{ steps.v.outputs.windows }}
       beta: ${{ steps.v.outputs.beta }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: VakzOs/MeowWatch
           ref: ${{ env.REF }}
           token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
           sparse-checkout: |
             tv/app.json
             desktop/src-tauri/tauri.conf.json
@@ -66,12 +72,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          BETA: ${{ inputs.beta }}
         run: |
           v=$(jq -r .expo.version tv/app.json); echo "version=$v" >> "$GITHUB_OUTPUT"
           w=$(jq -r .version desktop/src-tauri/tauri.conf.json)
           new() { gh release view "$1" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && echo false || echo true; }
           # Bêta Apple TV : rien d'autre n'est construit.
-          if [ "${{ inputs.beta }}" = "true" ]; then echo "beta=true" >> "$GITHUB_OUTPUT"; echo "essai=false" >> "$GITHUB_OUTPUT"; echo "android=false" >> "$GITHUB_OUTPUT"; echo "apple=false" >> "$GITHUB_OUTPUT"; echo "windows=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$BETA" = "true" ]; then echo "beta=true" >> "$GITHUB_OUTPUT"; echo "essai=false" >> "$GITHUB_OUTPUT"; echo "android=false" >> "$GITHUB_OUTPUT"; echo "apple=false" >> "$GITHUB_OUTPUT"; echo "windows=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo "beta=false" >> "$GITHUB_OUTPUT"
           if [ "$ESSAI" = "true" ]; then echo "essai=true" >> "$GITHUB_OUTPUT"; echo "android=false" >> "$GITHUB_OUTPUT"; echo "apple=false" >> "$GITHUB_OUTPUT"
           else echo "essai=false" >> "$GITHUB_OUTPUT"; echo "android=$(new android-v$v)" >> "$GITHUB_OUTPUT"; echo "apple=$(new tvos-v$v)" >> "$GITHUB_OUTPUT"; fi
@@ -91,26 +98,27 @@ jobs:
       run:
         working-directory: tv
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: VakzOs/MeowWatch
           ref: ${{ env.REF }}
           token: ${{ secrets.SOURCE_TOKEN }}
-      - uses: actions/setup-node@v5
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
         with:
           gradle-home-cache-excludes: caches/build-cache-1
       # Quand seul le JavaScript change, le Kotlin et le C++ sont les mêmes : on reprend leur compilation de la fois
       # d'avant (cache de Gradle, ccache) au lieu de la refaire. Rangé par dépendances : un package-lock.json nouveau
       # repart du cache précédent et enregistre le sien. Une dépendance qui apporte un plugin Gradle (expo-updates...)
       # ou une montée de version d'Expo / React Native change toutes les clés : cette fois-là, tout est recompilé.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.gradle/caches/build-cache-1
@@ -119,15 +127,13 @@ jobs:
           restore-keys: natif-android-
       # Moteur torrent (moteur-torrent/, en Rust) : libmw_torrent.so pour les deux ABI de l'appli, dans le module
       # mpv-player (jniLibs). Sans lui, l'appli marche sans torrents.
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
-      - uses: swatinem/rust-cache@v2
+      - run: rustup toolchain install stable --profile minimal --target aarch64-linux-android,armv7-linux-androideabi && rustup default stable
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: moteur-torrent -> target
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-ndk
+          tool: cargo-ndk@4.1.2
       - name: Moteur torrent
         if: hashFiles('moteur-torrent/Cargo.toml') != ''
         working-directory: moteur-torrent
@@ -181,12 +187,13 @@ jobs:
       # Construction d'essai : le lecteur s'ouvre sans compte et lit ce MKV de test (plusieurs pistes audio et sous-titres).
       EXPO_PUBLIC_ESSAI_LECTEUR: ${{ needs.version.outputs.essai == 'true' && 'https://raw.githubusercontent.com/ietf-wg-cellar/matroska-test-files/master/test_files/test5.mkv' || '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: VakzOs/MeowWatch
           ref: ${{ env.REF }}
           token: ${{ secrets.SOURCE_TOKEN }}
-      - uses: actions/setup-node@v5
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: npm
@@ -203,13 +210,13 @@ jobs:
           { git ls-tree -r HEAD . ../moteur-torrent | grep -v -e "${t}src/" -e "${t}app.json$"
             jq 'del(.expo.version)' app.json; xcodebuild -version; } | shasum -a 256 | cut -c1-16 | sed 's/^/natif=/' >> "$GITHUB_OUTPUT"
       - id: natif
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: tv/ios/build/Build/Products/Release-${{ env.SDK }}/MeowWatch.app
           key: natif-${{ matrix.name }}-${{ env.SDK }}-${{ steps.cle.outputs.natif }}-${{ github.workflow_sha }}
       # Pods déjà téléchargés : prebuild en ~70 s au lieu de ~160 s. (ccache et le cache de compilation d'Xcode ont été
       # essayés : aucun gain mesurable, le gros du temps est du Swift recompilé.)
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: steps.natif.outputs.cache-hit != 'true'
         with:
           path: ~/Library/Caches/CocoaPods
@@ -217,7 +224,7 @@ jobs:
           restore-keys: pods-
       # Moteur torrent, iPhone seulement (tvOS n'est pas une cible Rust stable) : libmw_torrent.a pour l'iPhone et le
       # simulateur, avant « pod install » qui ne la lie que si elle existe (tv/modules/mpv-player/ios/MpvPlayer.podspec).
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.natif.outputs.cache-hit != 'true' && matrix.tv == '0' && hashFiles('moteur-torrent/Cargo.toml') != ''
         with:
           workspaces: moteur-torrent -> target
@@ -282,7 +289,7 @@ jobs:
           cd ios
           mkdir Payload && cp -R build/Build/Products/Release-$SDK/MeowWatch.app Payload/
           zip -qry ../Meow-Watch-${{ matrix.name }}.ipa Payload
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: needs.version.outputs.essai != 'true'
         with:
           name: Meow-Watch-${{ matrix.name }}
@@ -303,7 +310,7 @@ jobs:
           for t in 15 30; do sleep 13; shot "lecture-${t}s"; done
           key 36; shot commandes
           xcrun simctl spawn "$dev" log show --last 3m --predicate 'process == "MeowWatch"' --style compact | grep -iE "error|exception" | tail -n 20 || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && needs.version.outputs.essai == 'true'
         with:
           name: captures-${{ matrix.name }}
@@ -326,19 +333,20 @@ jobs:
       MW_MPV: "1"
       EXPO_PUBLIC_ESSAI_LECTEUR: ${{ inputs.essai && 'https://raw.githubusercontent.com/ietf-wg-cellar/matroska-test-files/master/test_files/test5.mkv' || '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: VakzOs/MeowWatch
           ref: ${{ env.REF }}
           token: ${{ secrets.SOURCE_TOKEN }}
-      - uses: actions/setup-node@v5
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: tv/package-lock.json
       # Pods déjà téléchargés : prebuild en ~70 s au lieu de ~160 s. (ccache et le cache de compilation d'Xcode ont été
       # essayés : aucun gain mesurable, le gros du temps est du Swift recompilé.)
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/Library/Caches/CocoaPods
           key: pods-${{ hashFiles('tv/package-lock.json') }}
@@ -381,7 +389,7 @@ jobs:
           for t in 15 30; do sleep 13; shot "lecture-${t}s"; done
           key 36; shot commandes
           xcrun simctl spawn "$dev" log show --last 3m --predicate 'process == "MeowWatch"' --style compact | grep -iE "error|exception|mpv" | tail -n 40 || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && inputs.essai
         with:
           name: captures-AppleTV-Beta
@@ -409,12 +417,13 @@ jobs:
       EXPO_TV: ${{ matrix.tv }}
       MW_IPHONE: ${{ matrix.tv == '0' && '1' || '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: VakzOs/MeowWatch
           ref: ${{ env.REF }}
           token: ${{ secrets.SOURCE_TOKEN }}
-      - uses: actions/setup-node@v5
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: npm
@@ -445,7 +454,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: Meow-Watch-*
           merge-multiple: true
@@ -470,23 +479,24 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: VakzOs/MeowWatch
           ref: ${{ env.REF }}
           token: ${{ secrets.SOURCE_TOKEN }}
-      - uses: actions/setup-node@v5
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
+      - run: rustup toolchain install stable --profile minimal; if ($?) { rustup default stable }
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             desktop/src-tauri -> target
             desktop/setup/src-tauri -> target
       - run: npm ci
         working-directory: desktop
-      # Lecteur mpv : libmpv (build LGPL de zhongfly, la plus récente) et la petite DLL qui fait le lien avec le plugin.
+      # Lecteur mpv : libmpv (build LGPL de zhongfly, la plus récente : il efface les siennes au bout d'un mois, impossible d'en figer une) et la petite DLL qui fait le lien avec le plugin.
       - name: Bibliothèques mpv
         shell: pwsh
         run: |
@@ -495,12 +505,15 @@ jobs:
           Invoke-WebRequest "$mpv/sha256.txt" -OutFile sha256.txt
           $name = ((Get-Content sha256.txt | Where-Object { $_ -match "mpv-dev-lgpl-x86_64-" -and $_ -notmatch "v3" } | Select-Object -First 1).Trim() -split "\s+")[-1]
           Invoke-WebRequest "$mpv/$name" -OutFile mpv.7z
+          $sha = ((Get-Content sha256.txt | Where-Object { $_.Contains($name) } | Select-Object -First 1).Trim() -split "\s+")[0]
+          if ((Get-FileHash mpv.7z -Algorithm SHA256).Hash -ne $sha) { throw "libmpv : fichier abîmé" }
           7z e mpv.7z libmpv-2.dll -o"$lib" -y | Out-Null
-          Invoke-WebRequest "https://github.com/nini22P/libmpv-wrapper/releases/latest/download/libmpv-wrapper-windows-x86_64.zip" -OutFile wrapper.zip
+          Invoke-WebRequest "https://github.com/nini22P/libmpv-wrapper/releases/download/v0.1.1/libmpv-wrapper-windows-x86_64.zip" -OutFile wrapper.zip
+          if ((Get-FileHash wrapper.zip -Algorithm SHA256).Hash -ne "d2ff8b2edcd34d2968e544adaa915e5e5c48eb1a0995945005269c2af119a492") { throw "libmpv-wrapper : fichier inattendu" }
           Expand-Archive wrapper.zip -DestinationPath wrapper -Force
           Get-ChildItem wrapper -Recurse -Filter libmpv-wrapper.dll | Select-Object -First 1 | Copy-Item -Destination $lib
           if (-not (Test-Path "$lib/libmpv-2.dll") -or -not (Test-Path "$lib/libmpv-wrapper.dll")) { throw "DLL de mpv manquantes" }
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -524,4 +537,4 @@ jobs:
           npx tauri build --no-bundle
           Pop-Location
           Copy-Item desktop/setup/src-tauri/target/release/meow-watch-setup.exe Installer-Meow-Watch.exe
-          gh release upload "windows-v$version" Installer-Meow-Watch.exe --clobber --repo ${{ github.repository }}
+          gh release upload "windows-v$version" Installer-Meow-Watch.exe --clobber --repo $env:GITHUB_REPOSITORY
