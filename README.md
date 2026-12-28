@@ -1,4 +1,4 @@
-# Meow Watch : applis
+# <img src="logo.png" width="40" height="40" alt="" align="top"> Meow Watch, les applis
 
 Les fichiers à installer des applis Meow Watch, construits ici gratuitement à partir du code (privé) de Meow Watch.
 Ce dépôt ne contient que la recette de construction (`.github/workflows/applis.yml`).
